@@ -2,7 +2,7 @@
 // (props { menu: { items, target, ctx } }); the browser is only ever one of its items.
 // Targets are plain data with what their actions need.
 
-import { openOverlay, run, notify } from "herdr";
+import { openOverlay, run, notify, window } from "herdr";
 import * as api from "./api.js";
 import { ACTIVE, restId } from "./util.js";
 import { MOD } from "./ui.js";
@@ -17,6 +17,31 @@ const TRACE_SED = [
 // The job's log in a terminal below the focused pane; it stays until Enter.
 // Without a sed that takes -u (macOS), the log goes through raw.
 export function showLog(ctx, job) {
+  // On Windows, terminal.open's argv is re-quoted into the interactive shell
+  // (PowerShell 7), where "sh" is on no PATH, "bash" may resolve to WSL (no
+  // glab there), and extra argv elements (positional parameters) don't
+  // survive the re-quoting. So spawn pwsh itself with one -Command script:
+  // values are inlined single-quoted and the sed cleanup becomes -replace.
+  // `folder` (ctx.root) still gives glab its host context.
+  if (window()?.platform === "windows") {
+    const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const drop = String.raw`^((\x1b\[0K)+section_(start|end):\d+:\S*|section_(start|end):\d+:\S*|(\x1b\[0K)+)\r?$`;
+    const script =
+      // glab prints UTF-8; decode and re-encode it as UTF-8 regardless of the
+      // console code page the app launched us with (GBK, say), or Chinese in
+      // the trace comes out garbled.
+      `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ` +
+      `glab ci trace ${q(restId(job.id))} -R ${q(ctx.web)} 2>&1 | ForEach-Object { ` +
+      String.raw`$l = $_ -replace '^\d{4}-\d{2}-\d{2}T[\d:.]+Z [0-9a-f]{2}[OE]\+? ?',''; ` +
+      `if ($l -match ${q(drop)}) { return }; $l }; ` +
+      `Write-Host ''; Write-Host ${q(`— end of ${job.name}, Enter closes —`)} -ForegroundColor DarkGray; ` +
+      `[void][Console]::ReadLine()`;
+    run("terminal.open", {
+      argv: ["pwsh", "-NoProfile", "-NoLogo", "-Command", script],
+      folder: ctx.root, place: "down", name: `log ${job.name}`,
+    });
+    return;
+  }
   const script = 'glab ci trace "$1" -R "$2" 2>&1 | { sed -uE "$4" 2>/dev/null || cat; }; printf "\\n\\033[2m— end of %s, Enter closes —\\033[0m" "$3"; read _';
   run("terminal.open", { argv: ["sh", "-c", script, "sh", restId(job.id), ctx.web, job.name, TRACE_SED], folder: ctx.root, place: "down", name: `log ${job.name}` });
 }
